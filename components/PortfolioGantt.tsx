@@ -46,11 +46,14 @@ export function PortfolioGantt({
   today,
   onProjectContext,
   onStageContext,
+  rowDrag,
 }: {
   rows: PortfolioRow[];
   today: string;
   onProjectContext?: (e: React.MouseEvent, p: Project) => void;
   onStageContext?: (e: React.MouseEvent, s: Stage) => void;
+  /** 프로젝트 줄 끌어서 순서 바꾸기 (대시보드가 넘겨줌) */
+  rowDrag?: (pid: string) => { props: React.HTMLAttributes<HTMLElement> & { draggable?: boolean }; cls: string };
 }) {
   const [scale, setScaleState] = useState<Scale>("month");
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -147,7 +150,13 @@ export function PortfolioGantt({
     const fe = sum.actualEnd ?? sum.forecastEnd;
     const delay = pe && fe ? diffDays(pe, fe) : 0;
     bodyRows.push(
-      <div key={p.id} className={`group flex border-b border-black/[0.05] hover:bg-slate-50/70 ${p.archived ? "opacity-50" : ""}`} style={{ height: ROW }} onContextMenu={onProjectContext ? (e) => onProjectContext(e, p) : undefined}>
+      <div
+        key={p.id}
+        className={`group flex border-b border-black/[0.05] hover:bg-slate-50/70 ${p.archived ? "opacity-50" : ""} ${rowDrag?.(p.id).cls ?? ""}`}
+        style={{ height: ROW }}
+        onContextMenu={onProjectContext ? (e) => onProjectContext(e, p) : undefined}
+        {...(rowDrag?.(p.id).props ?? {})}
+      >
         <div className="sticky left-0 z-10 flex shrink-0 items-center gap-1.5 border-r border-black/[0.06] bg-white px-2 group-hover:bg-slate-50" style={{ width: LEFT }}>
           <button
             className={`grid h-6 w-6 shrink-0 place-items-center rounded text-[10px] text-slate-400 hover:bg-black/[0.06] ${top.length ? "" : "invisible"}`}
@@ -157,7 +166,7 @@ export function PortfolioGantt({
             {isOpen ? "▾" : "▸"}
           </button>
           <StatusDot status={sum.final} />
-          <Link href={`/projects/${p.id}`} className="min-w-0 flex-1 truncate text-sm font-medium hover:text-brand-600" title={p.name}>
+          <Link href={`/projects/${p.id}`} draggable={false} className="min-w-0 flex-1 truncate text-sm font-medium hover:text-brand-600" title={p.name}>
             {p.name}
           </Link>
           <span className="shrink-0 text-[11px] tabular-nums text-slate-400">{sum.progress}%</span>

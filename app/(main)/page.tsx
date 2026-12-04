@@ -16,6 +16,13 @@ import type { Light, Project, Stage } from "@/lib/types";
 
 const RANK: Record<string, number> = { red: 0, yellow: 1, green: 2, waiting: 3, done: 4 };
 
+// 직접 정한 순서: 번호가 작을수록 위, 번호 없는(새로 만든) 프로젝트는 맨 위·최근 것 먼저
+function manualCmp(a: Project, b: Project) {
+  const x = a.sort_order ?? -1e9;
+  const y = b.sort_order ?? -1e9;
+  return x - y || b.created_at.localeCompare(a.created_at);
+}
+
 export default function Dashboard() {
   const { me } = useApp();
   const router = useRouter();
@@ -74,6 +81,23 @@ export default function Dashboard() {
       /* 무시 */
     }
   }, []);
+  // 프로젝트 순서: 직접 정한 순서(끌어서 바꾸기) / 상태순(차질 먼저)
+  const [order, setOrderState] = useState<"manual" | "status">("manual");
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("npd-dash-order") === "status") setOrderState("status");
+    } catch {
+      /* 무시 */
+    }
+  }, []);
+  const setOrder = (v: "manual" | "status") => {
+    setOrderState(v);
+    try {
+      localStorage.setItem("npd-dash-order", v);
+    } catch {
+      /* 무시 */
+    }
+  };
   const setView = (v: "table" | "gantt") => {
     setViewState(v);
     try {
@@ -118,13 +142,74 @@ export default function Dashboard() {
     return map;
   }, [stages]);
 
+  // 017 업데이트 전에는 sort_order 칸이 없음 → 상태순만
+  const orderReady = projects.length === 0 || projects.some((x) => x.sort_order !== undefined);
   const rows = useMemo(() => {
     return projects
       .filter((p) => showArchived || !p.archived)
       .map((p) => ({ p, sum: summarize(p, byProject[p.id] ?? [], today) }))
       .filter((r) => filter === "all" || r.sum.final === "red" || r.sum.final === "yellow" || r.sum.counts.check > 0)
-      .sort((a, b) => (RANK[a.sum.final ?? "done"] ?? 5) - (RANK[b.sum.final ?? "done"] ?? 5));
-  }, [projects, byProject, showArchived, filter, today]);
+      .sort((a, b) => (order === "manual" && orderReady ? manualCmp(a.p, b.p) : (RANK[a.sum.final ?? "done"] ?? 5) - (RANK[b.sum.final ?? "done"] ?? 5)));
+  }, [projects, byProject, showArchived, filter, today, order, orderReady]);
+
+  // 끌어서 순서 바꾸기 (게임파트, '직접 순서'일 때)
+  const canReorder = !!me?.is_game_part && order === "manual" && orderReady;
+  const [dragPid, setDragPid] = useState<string | null>(null);
+  const [over, setOver] = useState<{ id: string; after: boolean } | null>(null);
+  async function reorder(dragId: string, targetId: string, after: boolean) {
+    if (dragId === targetId) return;
+    const ids = [...projects].sort(manualCmp).map((x) => x.id).filter((x) => x !== dragId);
+    const at = ids.indexOf(targetId);
+    if (at < 0) return;
+    ids.splice(after ? at + 1 : at, 0, dragId);
+    const pos = new Map(ids.map((x, i) => [x, i + 1]));
+    setProjects((ps) => ps.map((x) => ({ ...x, sort_order: pos.get(x.id) ?? x.sort_order })));
+    const { error } = await supabase().rpc("project_reorder", { ids });
+    if (error) {
+      flash(`순서 저장 실패: ${error.message}`);
+      load();
+    } else flash("순서를 바꿨습니다");
+  }
+  const rowDrag = (pid: string) => {
+    if (!canReorder) return { props: {}, cls: "" };
+    return {
+      props: {
+        draggable: true,
+        title: "끌어서 순서 바꾸기",
+        onDragStart: (e: React.DragEvent) => {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", pid);
+          setDragPid(pid);
+        },
+        onDragEnd: () => {
+          setDragPid(null);
+          setOver(null);
+        },
+        onDragOver: (e: React.DragEvent) => {
+          if (!dragPid || dragPid === pid) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          const after = e.clientY > r.top + r.height / 2;
+          if (over?.id !== pid || over.after !== after) setOver({ id: pid, after });
+        },
+        onDrop: (e: React.DragEvent) => {
+          e.preventDefault();
+          if (dragPid && over) void reorder(dragPid, over.id, over.after);
+          setDragPid(null);
+          setOver(null);
+        },
+      },
+      cls:
+        dragPid === pid
+          ? "opacity-40"
+          : over?.id === pid
+            ? over.after
+              ? "shadow-[inset_0_-2px_0_#e11d48] [&>td]:shadow-[inset_0_-2px_0_#e11d48]"
+              : "shadow-[inset_0_2px_0_#e11d48] [&>td]:shadow-[inset_0_2px_0_#e11d48]"
+            : "",
+    };
+  };
 
   const activeProjects = projects.filter((p) => !p.archived);
   const activeIds = new Set(activeProjects.map((p) => p.id));
@@ -231,6 +316,20 @@ export default function Dashboard() {
                 </button>
               ))}
             </div>
+            <div className="inline-flex rounded-lg bg-black/[0.04] p-0.5 text-xs" data-tour="dash-order">
+              {(["manual", "status"] as const).map((o) => (
+                <button
+                  key={o}
+                  onClick={() => setOrder(o)}
+                  title={o === "manual" ? "끌어서 정한 순서 (게임파트가 줄을 끌어 바꿀 수 있어요)" : "차질 → 주의 → 정상 순"}
+                  className={`rounded-md px-2.5 py-1 ${order === o ? "bg-white font-medium shadow-sm" : "text-slate-500"}`}
+                >
+                  {o === "manual" ? "⇅ 직접 순서" : "상태순"}
+                </button>
+              ))}
+            </div>
+            {order === "manual" && !orderReady && <span className="text-[11px] text-amber-600">순서 바꾸기는 DB 업데이트(017_project_order.sql) 후에 돼요</span>}
+            {canReorder && <span className="hidden text-[11px] text-slate-400 xl:inline">줄을 끌어서 순서를 바꿀 수 있어요</span>}
             <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-500">
               <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
               보관된 프로젝트 포함
@@ -260,7 +359,7 @@ export default function Dashboard() {
               </Empty>
             </div>
           ) : view === "gantt" ? (
-            <PortfolioGantt rows={rows.map((r) => ({ ...r, stages: byProject[r.p.id] ?? [] }))} today={today} onProjectContext={projectMenu} onStageContext={stageMenu} />
+            <PortfolioGantt rows={rows.map((r) => ({ ...r, stages: byProject[r.p.id] ?? [] }))} today={today} onProjectContext={projectMenu} onStageContext={stageMenu} rowDrag={rowDrag} />
           ) : (
             <div className="overflow-x-auto scroll-thin">
               <table className="w-full min-w-[980px]">
@@ -282,9 +381,10 @@ export default function Dashboard() {
                   {rows.map(({ p, sum }) => {
                     const delay = sum.planEnd && sum.forecastEnd ? diffDays(sum.planEnd, sum.forecastEnd) : 0;
                     return (
-                      <tr key={p.id} className={`hover:bg-slate-50/60 ${p.archived ? "opacity-50" : ""}`} onContextMenu={(e) => projectMenu(e, p)}>
+                      <tr key={p.id} className={`hover:bg-slate-50/60 ${p.archived ? "opacity-50" : ""} ${rowDrag(p.id).cls}`} onContextMenu={(e) => projectMenu(e, p)} {...rowDrag(p.id).props}>
                         <td className="td">
-                          <Link href={`/projects/${p.id}`} className="font-medium hover:text-brand-600">
+                          {canReorder && <span className="mr-1.5 cursor-grab select-none text-slate-300 hover:text-slate-500" aria-hidden>⋮⋮</span>}
+                          <Link href={`/projects/${p.id}`} draggable={false} className="font-medium hover:text-brand-600">
                             {p.name}
                           </Link>
                           <div className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-slate-400">

@@ -23,6 +23,8 @@ export interface Project {
   archived: boolean;
   /** 구글 캘린더 말머리 (006 업데이트 후) */
   calendar_tags?: string[];
+  /** 대시보드 순서 (017 업데이트 후, 작을수록 위) */
+  sort_order?: number | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
